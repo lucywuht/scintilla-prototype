@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Scintilla — AI creation & review prototype</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <style>
+      :root { --brand: #7c3aed; --brand-soft: #f5f1ff; --ink: #1d1d28; }
+      html, body, #root { height: 100%; }
+      body { font-family: 'Inter', system-ui, sans-serif; background: #f7f7fa; color: var(--ink); }
+      .shimmer {
+        background: linear-gradient(90deg,#eee 25%,#f5f5f5 50%,#eee 75%);
+        background-size: 200% 100%;
+        animation: shimmer 1.4s infinite;
+      }
+      @keyframes shimmer { from{background-position:200% 0} to{background-position:-200% 0} }
+      .strike { text-decoration: line-through; color: #b71c1c; }
+      .ins    { color: #1b8a2b; }
+      .typo-hl { background: #d6f5dc; border-radius: 3px; padding: 0 2px; }
+      .modal-overlay {
+        position: fixed; inset: 0; background: rgba(0,0,0,.35);
+        display: flex; align-items: center; justify-content: center; z-index: 50;
+      }
+      /* slide-in for sugg cards */
+      @keyframes fadeIn { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:none} }
+      .sugg-card { animation: fadeIn .18s ease both; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="text/babel" data-presets="react">
+      const { useState, useMemo, useRef, useEffect } = React;
+
+      /* ── icons ── */
+      const Ic = ({ d, size=18, sw=1.6, cls="" }) => (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" className={cls}>
+          {d}
+        </svg>
+      );
+      const I = {
+        x:         <Ic d={<><path d="M18 6 6 18"/><path d="m6 6 12 12"/></>}/>,
+        plus:      <Ic d={<><path d="M12 5v14"/><path d="M5 12h14"/></>}/>,
+        sparkle:   <Ic d={<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8Z"/>}/>,
+        check:     <Ic d={<path d="M20 6 9 17l-5-5"/>} sw={2.5}/>,
+        chevD:     <Ic d={<path d="m6 9 6 6 6-6"/>}/>,
+        chevU:     <Ic d={<path d="m18 15-6-6-6 6"/>}/>,
+        dots:      <Ic d={<><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></>} sw={0}/>,
+        refresh:   <Ic d={<><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></>}/>,
+        bold:      <Ic d={<><path d="M6 4h7a4 4 0 0 1 0 8H6z"/><path d="M6 12h8a4 4 0 0 1 0 8H6z"/></>}/>,
+        italic:    <Ic d={<><path d="M19 4h-9"/><path d="M14 20H5"/><path d="m15 4-6 16"/></>}/>,
+        uline:     <Ic d={<><path d="M6 4v7a6 6 0 0 0 12 0V4"/><path d="M5 20h14"/></>}/>,
+        thumbUp:   <Ic d={<path d="M7 22V11l5-9 1 1a3 3 0 0 1 .6 2.4L13 9h5.5a2 2 0 0 1 2 2.3l-1.4 8a2 2 0 0 1-2 1.7H7z"/>}/>,
+        thumbDn:   <Ic d={<path d="M17 2v11l-5 9-1-1a3 3 0 0 1-.6-2.4L11 15H5.5a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 6.9 3H17z"/>}/>,
+        eye:       <Ic d={<><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></>}/>,
+        list:      <Ic d={<><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></>} sw={1.4}/>,
+        radio:     <Ic d={<><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></>}/>,
+        text:      <Ic d={<><path d="M4 6h16"/><path d="M12 6v14"/></>}/>,
+        grip:      <Ic d={<><circle cx="9" cy="6" r="1" fill="currentColor"/><circle cx="15" cy="6" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="18" r="1" fill="currentColor"/><circle cx="15" cy="18" r="1" fill="currentColor"/></>} sw={0}/>,
+        trash:     <Ic d={<><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></>}/>,
+        warn:      <Ic d={<><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></>}/>,
+        paste:     <Ic d={<><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2h-2"/></>}/>,
+        info:      <Ic d={<><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></>}/>,
+      };
+
+      /* ── data ── */
+      const INITIAL = {
+        title: "Peter's chocolate customer interest survey",
+        questions: [
+          { id:"q1", type:"single", title:"Do you like chocolat?", instructions:"Please only select one option.", required:true,
+            options:["Yes I like it so much","No I hate it to death"] },
+          { id:"q2", type:"single", title:"What do you like about Peter's chocolate?", instructions:"Select all that apply.", required:true,
+            options:["Flavor","Texture","Packaging"] },
+          { id:"q3", type:"text", title:"How satisfied are you with the quality and the price of Peter's chocolate?",
+            instructions:"Type your answer below. Please be specific and provide details", required:true, maxChars:250 },
+        ],
+      };
+
+      const buildSuggestions = (questions) => [
+        {
+          qid:"q1", severity:"minor", kind:"Typo",
+          message:"There's a typo.",
+          field:"Question",
+          diff:{ type:"inline", before:"Do you like chocolat?", after:"Do you like chocolate?" },
+          apply:(q)=>({...q, title:"Do you like chocolate?"}),
+        },
+        {
+          qid:"q1", severity:"critical", kind:"Critical",
+          message:'The use of word "death" violates our safety guideline.',
+          field:"Options",
+          diff:{ type:"options", items:[
+            { before:"Yes I like it so much", after:"Yes I like it" },
+            { before:"No I hate it to death", after:"No I do not like it" },
+          ]},
+          apply:(q)=>({...q, options:["Yes I like it","No I do not like it"]}),
+        },
+        {
+          qid:"q3", severity:"minor", kind:"Ambiguous",
+          message:"Question is ambiguous — do you want to ask about price or quality? Consider specifying one thing at a time.",
+          field:"Question",
+          diff:{ type:"inline",
+            before:"How satisfied are you with the quality and the price of Peter's chocolate?",
+            after:"How satisfied are you with the quality of Peter's chocolate?" },
+          apply:(q)=>({...q, title:"How satisfied are you with the quality of Peter's chocolate?"}),
+        },
+      ];
+
+      /* ── sub-components ── */
+      const Toggle = ({ on, onChange }) => (
+        <button onClick={()=>onChange(!on)}
+          className={"relative inline-flex h-5 w-9 items-center rounded-full transition-colors "+(on?"bg-violet-600":"bg-gray-300")}>
+          <span className={"inline-block h-4 w-4 rounded-full bg-white transition-transform "+(on?"translate-x-4":"translate-x-0.5")}/>
+        </button>
+      );
+
+      const Tab = ({ status, label, active }) => (
+        <div className={"flex items-center gap-2 px-1 py-3 border-b-2 cursor-pointer "+(active?"border-violet-600 text-violet-700":"border-transparent text-gray-500 hover:text-gray-700")}>
+          {status==="done"
+            ? <span className="w-4 h-4 rounded-full bg-emerald-500 text-white grid place-items-center">{React.cloneElement(I.check,{size:10})}</span>
+            : status==="current"
+              ? <span className="w-4 h-4 rounded-full border-2 border-violet-600 grid place-items-center"><span className="w-1.5 h-1.5 rounded-full bg-violet-600"/></span>
+              : <span className="w-4 h-4 rounded-full border-2 border-gray-300"/>}
+          <span className={"text-sm "+(active?"font-semibold":"")}>{label}</span>
+        </div>
+      );
+
+      const SeverityChip = ({ severity, kind }) =>
+        severity==="critical"
+          ? <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-red-600 border border-red-400 px-1.5 py-0.5 rounded">{kind}</span>
+          : <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-700">
+              <span className="text-violet-500 flex">{I.sparkle}</span> {kind}
+            </span>;
+
+      const InlineDiff = ({ before, after }) => {
+        const a = before.split(/(\s+)/);
+        const b = after.split(/(\s+)/);
+        const setB = new Set(b), setA = new Set(a);
+        return (
+          <span className="text-sm leading-relaxed">
+            {a.map((w,i)=>setB.has(w)
+              ? <span key={"a"+i}>{w}</span>
+              : <span key={"a"+i} className="strike">{w}</span>)}
+            {' '}
+            {b.filter(w=>!setA.has(w)&&w.trim()).map((w,i)=>(
+              <span key={"b"+i} className="ins typo-hl">{w}</span>
+            ))}
+          </span>
+        );
+      };
+
+      /* Dismiss-critical confirmation modal */
+      const DismissModal = ({ sugg, onCancel, onConfirm }) => (
+        <div className="modal-overlay" onClick={onCancel}>
+          <div className="bg-white rounded-xl shadow-2xl w-[440px] p-6" onClick={e=>e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold">Dismiss Critical suggestion?</h2>
+              <button onClick={onCancel} className="text-gray-400 hover:text-gray-600">{I.x}</button>
+            </div>
+            {/* mini preview of the suggestion */}
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 mb-4">
+              <div className="mb-1"><SeverityChip severity="critical" kind="Critical"/></div>
+              <p className="text-[13px] text-gray-700 mb-2">{sugg.message}</p>
+              <div className="bg-white border border-gray-200 rounded p-2">
+                <div className="text-[10px] uppercase tracking-wide text-gray-400 mb-1">{sugg.field}</div>
+                {sugg.diff.type==="inline"
+                  ? <InlineDiff before={sugg.diff.before} after={sugg.diff.after}/>
+                  : <div className="space-y-1">{sugg.diff.items.map((it,j)=>(
+                      <div key={j}><InlineDiff before={it.before} after={it.after}/></div>
+                    ))}</div>}
+              </div>
+            </div>
+            {/* warning */}
+            <div className="flex gap-2 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-5">
+              <span className="text-amber-500 shrink-0 mt-0.5">{I.warn}</span>
+              <p className="text-[13px] text-amber-800 leading-snug">
+                This issue may violate research requirements and <strong>delay your survey launch.</strong>
+                <br/>Are you sure you want to dismiss this suggestion?
+              </p>
+            </div>
+            <div className="flex justify-end gap-3">
+              <button onClick={onCancel}
+                className="px-4 py-2 text-sm font-semibold border border-gray-300 rounded-full hover:bg-gray-50">
+                Cancel
+              </button>
+              <button onClick={onConfirm}
+                className="px-4 py-2 text-sm font-semibold text-white bg-gray-900 hover:bg-gray-700 rounded-full">
+                Yes, dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+
+      /* ── main app ── */
+      function App() {
+        const [state, setState]           = useState(INITIAL);
+        const [activeQ, setActiveQ]       = useState("q1");
+        const [rightTab, setRightTab]     = useState("preview");
+        const [reviewStatus, setReview]   = useState("idle"); // idle | running | done
+        const [suggestions, setSuggs]     = useState([]);
+        const [dismissed, setDismissed]   = useState(new Set());  // indices
+        const [applied, setApplied]       = useState(new Set());   // indices
+        const [collapsed, setCollapsed]   = useState(new Set());   // qids
+        const [confirmDismiss, setConfirm]= useState(null);        // suggestion idx or null
+
+        const q = state.questions.find(x=>x.id===activeQ);
+
+        /* run / refresh review — use a generation counter to force visible recompute */
+        const [reviewGen, setReviewGen] = useState(0);
+
+        const runReview = () => {
+          const nextGen = reviewGen + 1;
+          setReview("running");
+          setRightTab("suggestions");
+          setDismissed(new Set());
+          setApplied(new Set());
+          setCollapsed(new Set());
+          setReviewGen(nextGen);
+          setTimeout(()=>{
+            setSuggs([...buildSuggestions(state.questions)]);
+            setReview("done");
+          }, 1300);
+        };
+
+        const updateQ = (id, fn) =>
+          setState(s=>({...s, questions:s.questions.map(q=>q.id===id?fn(q):q)}));
+
+        /* apply: mutate question, mark applied (card disappears after short delay) */
+        const applySugg = (idx) => {
+          const s = suggestions[idx];
+          updateQ(s.qid, s.apply);
+          setApplied(prev=>new Set(prev).add(idx));
+          // navigate to that question
+          setActiveQ(s.qid);
+        };
+
+        /* dismiss: critical needs confirmation */
+        const requestDismiss = (idx) => {
+          const s = suggestions[idx];
+          if (s.severity==="critical") { setConfirm(idx); return; }
+          setDismissed(prev=>new Set(prev).add(idx));
+        };
+        const confirmDismissAction = () => {
+          setDismissed(prev=>new Set(prev).add(confirmDismiss));
+          setConfirm(null);
+        };
+
+        /* visible suggestions (not dismissed, not applied) */
+        const visible = useMemo(()=>
+          suggestions.map((s,i)=>({...s,_idx:i}))
+            .filter(s=>!dismissed.has(s._idx)&&!applied.has(s._idx)),
+          [suggestions, dismissed, applied, reviewGen]
+        );
+
+        /* group by question */
+        const grouped = useMemo(()=>{
+          const m=new Map();
+          visible.forEach(s=>{
+            if(!m.has(s.qid)) m.set(s.qid,[]);
+            m.get(s.qid).push(s);
+          });
+          return m;
+        },[visible]);
+
+        const toggleCollapse = (qid) =>
+          setCollapsed(prev=>{ const n=new Set(prev); n.has(qid)?n.delete(qid):n.add(qid); return n; });
+
+        return (
+          <div className="h-screen flex flex-col bg-white select-none">
+            {/* ── top bar ── */}
+            <div className="h-12 border-b border-gray-200 flex items-center px-4 gap-3 bg-white shrink-0">
+              <div className="font-bold text-violet-700 text-lg tracking-tight">Scintilla</div>
+              <div className="flex-1"/>
+              <div className="w-6 h-6 rounded-full bg-gradient-to-br from-violet-500 to-blue-400"/>
+              <button className="text-gray-400 hover:text-gray-600 text-sm font-medium">?</button>
+              <div className="w-7 h-7 rounded-full bg-gray-200 grid place-items-center text-xs font-semibold text-gray-500">PK</div>
+            </div>
+
+            <div className="flex flex-1 min-h-0">
+              {/* ── sidebar ── */}
+              <div className="w-12 border-r border-gray-200 bg-white flex flex-col items-center py-3 gap-1 text-gray-400 shrink-0">
+                {[I.list, I.radio, I.text, I.eye].map((ic,i)=>(
+                  <button key={i} className={"w-8 h-8 grid place-items-center rounded-md "+(i===1?"bg-violet-50 text-violet-700":"hover:bg-gray-100")}>
+                    {ic}
+                  </button>
+                ))}
+              </div>
+
+              {/* ── work area ── */}
+              <div className="flex-1 flex flex-col min-w-0">
+                {/* title bar */}
+                <div className="px-5 pt-4 pb-2 flex items-center gap-2 shrink-0">
+                  <button className="text-gray-400 hover:text-gray-700">{I.x}</button>
+                  <input value={state.title}
+                    onChange={e=>setState(s=>({...s,title:e.target.value}))}
+                    className="text-xl font-semibold flex-1 outline-none focus:bg-gray-50 px-1 rounded min-w-0"/>
+                  <span className="text-xs text-gray-400 shrink-0">Autosaved</span>
+                  <button className="shrink-0 px-3 py-1.5 text-sm font-medium border border-gray-300 rounded-full hover:bg-gray-50">
+                    Preview survey
+                  </button>
+                  <button className="shrink-0 px-4 py-1.5 text-sm font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-full">
+                    Next
+                  </button>
+                  <button className="text-gray-400 hover:text-gray-600">{I.dots}</button>
+                </div>
+
+                {/* step tabs */}
+                <div className="px-5 flex items-center gap-5 border-b border-gray-200 shrink-0">
+                  <Tab status="done"    label="Audience"/>
+                  <Tab status="current" label="Survey questions" active/>
+                  <Tab status="todo"    label="Data Enrichment"/>
+                  <Tab status="todo"    label="Summary"/>
+                </div>
+
+                <div className="flex flex-1 min-h-0">
+                  {/* ── question list ── */}
+                  <div className="w-64 shrink-0 border-r border-gray-200 flex flex-col bg-white overflow-hidden">
+                    <div className="flex-1 overflow-y-auto p-4">
+                      <div className="text-sm font-semibold mb-2">Questions</div>
+                      <div className="space-y-1">
+                        {state.questions.map((qq,i)=>{
+                          const cnt = grouped.get(qq.id)?.length||0;
+                          return (
+                            <button key={qq.id} onClick={()=>setActiveQ(qq.id)}
+                              className={"w-full text-left px-2 py-2 rounded-md text-sm flex items-center gap-2 "
+                                +(activeQ===qq.id?"bg-violet-50 border border-violet-200":"border border-transparent hover:bg-gray-50")}>
+                              <span className={"w-5 h-5 rounded shrink-0 grid place-items-center text-white "+(qq.type==="text"?"bg-emerald-500":"bg-sky-500")}>
+                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                  {qq.type==="text"
+                                    ? <><path d="M4 6h16"/><path d="M12 6v14"/></>
+                                    : <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="white" stroke="none"/></>}
+                                </svg>
+                              </span>
+                              <span className="truncate flex-1">{i+1}. {qq.title}</span>
+                              {cnt>0&&reviewStatus==="done"&&(
+                                <span className="w-4 h-4 rounded-full bg-violet-600 text-white text-[10px] grid place-items-center font-bold shrink-0">
+                                  {cnt}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button onClick={()=>setState(s=>({...s,questions:[...s.questions,{id:"q"+(s.questions.length+1),type:"single",title:"New question",instructions:"",required:false,options:[""]}]}))}
+                        className="mt-3 w-full flex items-center justify-center gap-1.5 py-2 text-sm font-semibold text-violet-700 border border-dashed border-violet-400 rounded-md hover:bg-violet-50">
+                        {I.plus}<span>Add new</span>
+                      </button>
+
+                      {/* AI review card */}
+                      <div className="mt-5 rounded-xl p-3.5 bg-gradient-to-br from-violet-50 to-sky-50 border border-violet-100">
+                        <div className="text-sm font-semibold mb-1">Improve your survey with AI</div>
+                        <div className="text-[12px] text-gray-600 leading-snug">
+                          Get instant suggestions to enhance your survey, from typo fixes to question structure, before submitting for review.
+                        </div>
+                        <button onClick={runReview} disabled={reviewStatus==="running"}
+                          className={"mt-3 w-full flex items-center justify-center gap-1.5 py-2 text-sm font-semibold rounded-full border transition "
+                            +(reviewStatus==="running"
+                              ?"bg-white border-gray-200 text-gray-400 cursor-wait"
+                              :reviewStatus==="done"
+                              ?"bg-white border-violet-300 text-violet-700 hover:bg-violet-50"
+                              :"bg-violet-600 border-violet-600 text-white hover:bg-violet-700")}>
+                          {reviewStatus==="done"?I.refresh:I.sparkle}
+                          <span>{reviewStatus==="running"?"Running review…":reviewStatus==="done"?"Refresh review":"Run review"}</span>
+                        </button>
+                        <div className="text-[10px] text-gray-400 text-center mt-2">
+                          AI can make mistakes. <span className="underline cursor-pointer">Disclaimer</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* ── question editor ── */}
+                  <div className="flex-1 overflow-y-auto bg-gray-50 p-6 min-w-0">
+                    <div className="max-w-2xl mx-auto bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
+                      {/* type row */}
+                      <div className="flex items-center gap-3 pb-3 border-b border-gray-100">
+                        <span className={"w-7 h-7 rounded grid place-items-center text-white "+(q.type==="text"?"bg-emerald-500":"bg-sky-500")}>
+                          {q.type==="text"?I.text:I.radio}
+                        </span>
+                        <button className="flex items-center gap-1 text-base font-semibold hover:text-violet-700">
+                          {q.type==="text"?"Text response":"Single selection"}
+                          <span className="text-gray-400">{I.chevD}</span>
+                        </button>
+                        <div className="flex-1"/>
+                        <span className="text-sm text-gray-600">Required</span>
+                        <Toggle on={q.required} onChange={v=>updateQ(q.id,q=>({...q,required:v}))}/>
+                        <button className="text-gray-400 hover:text-gray-600">{I.dots}</button>
+                      </div>
+
+                      {/* question field */}
+                      <div className="mt-4">
+                        <label className="text-sm font-semibold">Question</label>
+                        <input value={q.title} onChange={e=>updateQ(q.id,q=>({...q,title:e.target.value}))}
+                          className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-violet-300"/>
+                        {q.type==="text"&&(
+                          <div className="flex items-center gap-1 mt-1.5 text-gray-400">
+                            {[I.bold,I.italic,I.uline].map((ic,i)=>(
+                              <button key={i} className="p-1 rounded hover:bg-gray-100">{ic}</button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* instructions */}
+                      <div className="mt-4">
+                        <label className="text-sm font-semibold">Instructions</label>
+                        <input value={q.instructions} onChange={e=>updateQ(q.id,q=>({...q,instructions:e.target.value}))}
+                          className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-violet-300"/>
+                      </div>
+
+                      {q.type==="text" ? (
+                        <>
+                          <div className="mt-4 flex items-center justify-between">
+                            <span className="text-sm font-semibold">Max characters</span>
+                            <Toggle on={!!q.maxChars} onChange={v=>updateQ(q.id,q=>({...q,maxChars:v?250:0}))}/>
+                          </div>
+                          {!!q.maxChars&&(
+                            <input readOnly value={`${q.maxChars} - length of a short tweet or text message`}
+                              className="mt-2 w-full px-3 py-2 border border-gray-200 rounded-md text-sm bg-gray-50 text-gray-600"/>
+                          )}
+                          <div className="mt-4 flex items-center justify-between">
+                            <span className="text-sm font-semibold">Images and video</span>
+                            <Toggle on={false} onChange={()=>{}}/>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="mt-5 rounded-lg border border-gray-200 overflow-hidden">
+                          <div className="flex items-center justify-between px-4 py-3 bg-gray-50 border-b border-gray-200">
+                            <span className="text-sm font-semibold">Options</span>
+                            <div className="flex items-center gap-2 text-sm text-gray-600">
+                              <span>Randomize off</span>
+                              <Toggle on={false} onChange={()=>{}}/>
+                            </div>
+                          </div>
+                          <div className="p-4 space-y-2">
+                            {q.options.map((opt,i)=>(
+                              <div key={i} className="flex items-center gap-2 group">
+                                <span className="text-gray-300 group-hover:text-gray-400 cursor-grab">{I.grip}</span>
+                                <input value={opt}
+                                  onChange={e=>{ const n=[...q.options]; n[i]=e.target.value; updateQ(q.id,q=>({...q,options:n})); }}
+                                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-violet-300"/>
+                                <button onClick={()=>updateQ(q.id,q=>({...q,options:q.options.filter((_,j)=>j!==i)}))}
+                                  className="text-gray-300 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  {I.trash}
+                                </button>
+                              </div>
+                            ))}
+                            <div className="flex items-center gap-3 pt-1">
+                              <button onClick={()=>updateQ(q.id,q=>({...q,options:[...q.options,""]}))}
+                                className="flex items-center gap-1 text-sm font-semibold text-violet-700 hover:text-violet-900">
+                                {I.plus} Add option
+                              </button>
+                              <span className="text-gray-300">|</span>
+                              <button className="flex items-center gap-1 text-sm font-semibold text-gray-500 hover:text-gray-700">
+                                {I.paste} Bulk paste
+                              </button>
+                            </div>
+                            <label className="flex items-center gap-2 text-sm text-gray-700 pt-1 cursor-pointer">
+                              <input type="checkbox"/> Add "None of above"
+                            </label>
+                            <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                              <input type="checkbox"/> Add "Other: please specify"
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* logic */}
+                      <div className="mt-5 pt-4 border-t border-gray-100">
+                        <div className="text-sm font-semibold mb-2">Logic</div>
+                        {["Display","Skip"].map(label=>(
+                          <div key={label} className="flex items-center justify-between py-1">
+                            <span className="text-sm text-gray-700 flex items-center gap-1">
+                              {label} <span className="text-gray-300">{I.info}</span>
+                            </span>
+                            <Toggle on={false} onChange={()=>{}}/>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* ── right rail ── */}
+                  <div className="w-80 shrink-0 border-l border-gray-200 bg-white flex flex-col">
+                    {/* tabs */}
+                    <div className="flex border-b border-gray-200 shrink-0">
+                      {[{k:"preview",label:"Question preview"},{k:"suggestions",label:"Suggestions"}].map(t=>(
+                        <button key={t.k} onClick={()=>setRightTab(t.k)}
+                          className={"flex-1 px-3 py-3 text-sm font-medium flex items-center justify-center gap-1.5 "
+                            +(rightTab===t.k?"border-b-2 border-violet-600 text-violet-700":"text-gray-500 hover:text-gray-700")}>
+                          {t.label}
+                          {t.k==="suggestions"&&reviewStatus==="done"&&visible.length>0&&(
+                            <span className="w-5 h-5 rounded-full bg-violet-600 text-white text-[11px] grid place-items-center font-bold">
+                              {visible.length}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* preview pane */}
+                    {rightTab==="preview"&&(
+                      <div className="p-4 overflow-y-auto flex-1">
+                        <p className="text-sm font-medium mb-1">{q.title}</p>
+                        <p className="text-xs text-gray-500 mb-3">{q.instructions}</p>
+                        {q.type==="text"
+                          ? <><div className="text-xs text-gray-500 mb-1">Label</div><div className="h-24 border border-gray-300 rounded-md"/></>
+                          : <div className="space-y-2">
+                              {q.options.map((opt,i)=>(
+                                <label key={i} className="flex items-center gap-2 text-sm border border-gray-200 rounded-md p-2 cursor-pointer hover:bg-gray-50">
+                                  <input type="radio" name={"prev"+q.id}/> {opt}
+                                </label>
+                              ))}
+                            </div>}
+                      </div>
+                    )}
+
+                    {/* suggestions pane */}
+                    {rightTab==="suggestions"&&(
+                      <div className="flex-1 overflow-y-auto">
+                        {reviewStatus==="idle"&&(
+                          <div className="p-6 text-center">
+                            <div className="w-10 h-10 rounded-full bg-violet-50 grid place-items-center mx-auto mb-3 text-violet-500">{I.sparkle}</div>
+                            <p className="text-sm text-gray-500">Run review to get AI suggestions for your survey.</p>
+                          </div>
+                        )}
+
+                        {reviewStatus==="running"&&(
+                          <div className="p-4 space-y-4">
+                            {[80,60,72].map((w,i)=>(
+                              <div key={i} className="space-y-2">
+                                <div className={`shimmer h-3.5 rounded w-${w>70?"20":"16"}`} style={{width:w+"%"}}/>
+                                <div className="shimmer h-16 rounded"/>
+                                <div className="shimmer h-8 rounded"/>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {reviewStatus==="done"&&visible.length===0&&(
+                          <div className="p-6 text-center">
+                            <div className="w-10 h-10 rounded-full bg-emerald-50 grid place-items-center mx-auto mb-3 text-emerald-600">
+                              {I.check}
+                            </div>
+                            <p className="text-sm font-semibold text-gray-700">All clear!</p>
+                            <p className="text-xs text-gray-500 mt-1">No remaining suggestions.</p>
+                          </div>
+                        )}
+
+                        {reviewStatus==="done"&&[...grouped.entries()].map(([qid,items])=>{
+                          const qIndex = state.questions.findIndex(q=>q.id===qid);
+                          const isCollapsed = collapsed.has(qid);
+                          return (
+                            <div key={qid} className="border-b border-gray-100 last:border-b-0">
+                              {/* collapsible question header */}
+                              <button onClick={()=>toggleCollapse(qid)}
+                                className="w-full flex items-center justify-between px-4 py-3 hover:bg-gray-50 text-left">
+                                <span className="text-sm font-semibold text-gray-800 truncate pr-2">
+                                  {qIndex+1}. {state.questions[qIndex].title}
+                                </span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-xs font-semibold text-violet-600 bg-violet-50 px-1.5 py-0.5 rounded-full">
+                                    {items.length}
+                                  </span>
+                                  <span className="text-gray-400">{isCollapsed?I.chevD:I.chevU}</span>
+                                </div>
+                              </button>
+
+                              {!isCollapsed&&(
+                                <div className="px-4 pb-4 space-y-4">
+                                  {items.map(s=>(
+                                    <div key={s._idx} className="sugg-card rounded-lg border border-gray-200 overflow-hidden">
+                                      {/* card header */}
+                                      <div className={"px-3 pt-3 pb-2 "+(s.severity==="critical"?"bg-red-50":"bg-white")}>
+                                        <SeverityChip severity={s.severity} kind={s.kind}/>
+                                        <p className="text-[13px] text-gray-700 mt-1.5 leading-snug">{s.message}</p>
+                                      </div>
+                                      {/* diff box */}
+                                      <div className="mx-3 mb-2 bg-gray-50 border border-gray-200 rounded-md p-2.5">
+                                        <div className="text-[10px] uppercase tracking-wide text-gray-400 mb-1">{s.field}</div>
+                                        {s.diff.type==="inline"
+                                          ? <InlineDiff before={s.diff.before} after={s.diff.after}/>
+                                          : <div className="space-y-1">{s.diff.items.map((it,j)=>(
+                                              <div key={j}><InlineDiff before={it.before} after={it.after}/></div>
+                                            ))}</div>}
+                                      </div>
+                                      {/* actions */}
+                                      <div className="flex items-center gap-1.5 px-3 pb-3">
+                                        <button className="text-gray-300 hover:text-gray-500 p-0.5">{I.thumbUp}</button>
+                                        <button className="text-gray-300 hover:text-gray-500 p-0.5">{I.thumbDn}</button>
+                                        <div className="flex-1"/>
+                                        <button onClick={()=>requestDismiss(s._idx)}
+                                          className="px-3 py-1 text-xs font-semibold border border-gray-300 rounded-full hover:bg-gray-50 transition-colors">
+                                          Dismiss
+                                        </button>
+                                        <button onClick={()=>applySugg(s._idx)}
+                                          className={"px-3 py-1 text-xs font-semibold rounded-full transition-colors "
+                                            +(s.severity==="critical"
+                                              ?"border border-gray-900 bg-gray-900 text-white hover:bg-gray-700"
+                                              :"border border-gray-800 bg-white hover:bg-gray-100")}>
+                                          Apply
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* ── dismiss-critical modal ── */}
+            {confirmDismiss!==null&&(
+              <DismissModal
+                sugg={suggestions[confirmDismiss]}
+                onCancel={()=>setConfirm(null)}
+                onConfirm={confirmDismissAction}
+              />
+            )}
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+    </script>
+  </body>
+</html>
